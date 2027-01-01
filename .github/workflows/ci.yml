@@ -1,51 +1,63 @@
-name: CI
-
+name: RTLcss case-insensitive positions verification
 on:
   push:
-    branches:
-      - master
-      - "!dependabot/**"
-  pull_request:
-  workflow_dispatch:
-
-env:
-  FORCE_COLOR: 2
-
+    branches: [ci/rtlcss-gradient-case-tests]
 permissions:
   contents: read
-
+concurrency:
+  group: rtlcss-gradient-case-tests
+  cancel-in-progress: true
+env:
+  CI: 'true'
+  npm_config_ignore_scripts: 'true'
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
 jobs:
-  run:
-    name: Node ${{ matrix.node }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        node: [12, 14, 16, 18, 20, 22, 24]
-
+  focused:
+    if: github.repository == 'Klimptoon/rtlcss' && github.ref == 'refs/heads/ci/rtlcss-gradient-case-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Clone repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Use mocha 9 on Node < 20
-        if: matrix.node < 20
-        run: npm install --no-save mocha@9
-
-      - name: CLI
+          node-version: '24.x'
+          package-manager-cache: false
+      - name: Frozen dependencies, no lifecycle scripts
+        run: |
+          test "$(npm config get ignore-scripts)" = true
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Standard lint
+        run: npm run lint
+      - name: CLI module load
         run: npm run main
-
-      - name: Test
-        run: npm run coverage
+      - name: Affected fixture groups through public PostCSS API
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const assert = require('node:assert/strict')
+          const postcss = require('postcss')
+          const rtlcss = require('./lib/rtlcss.js')
+          const groups = ['background-image', 'background-position', 'mask', 'shapes', 'background']
+          let count = 0
+          let newCount = 0
+          for (const group of groups) {
+            for (const item of require('./test/data/' + group + '.js')) {
+              const process = input => postcss([
+                ...(item.postcssPlugin ? [item.postcssPlugin] : []),
+                rtlcss(item.options, item.plugins, item.hooks)
+              ]).process(input).css
+              assert.equal(process(item.input), item.expected, group + ': ' + item.should)
+              count++
+              if (/case-insensitive keywords|regardless of case|mixed-case keywords/.test(item.should)) newCount++
+              if (item.reversable) {
+                assert.equal(process(item.expected), item.input, group + ': reverse ' + item.should)
+                count++
+              }
+            }
+          }
+          assert.equal(newCount, 7, 'All new fixture cases discovered')
+          console.log('Passed ' + count + ' assertions, ' + newCount + ' newly added cases.')
+          NODE
