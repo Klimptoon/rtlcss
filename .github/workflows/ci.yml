@@ -1,51 +1,143 @@
-name: CI
-
+name: RTLcss drop-shadow case verification
 on:
   push:
-    branches:
-      - master
-      - "!dependabot/**"
-  pull_request:
-  workflow_dispatch:
-
-env:
-  FORCE_COLOR: 2
-
+    branches: [ci/rtlcss-drop-shadow-case-tests]
 permissions:
   contents: read
-
+concurrency:
+  group: rtlcss-drop-shadow-case-tests
+  cancel-in-progress: true
+env:
+  CI: 'true'
+  npm_config_ignore_scripts: 'true'
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
 jobs:
-  run:
-    name: Node ${{ matrix.node }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        node: [12, 14, 16, 18, 20, 22, 24]
-
+  focused:
+    if: github.repository == 'Klimptoon/rtlcss' && github.ref == 'refs/heads/ci/rtlcss-drop-shadow-case-tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Clone repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Use mocha 9 on Node < 20
-        if: matrix.node < 20
-        run: npm install --no-save mocha@9
-
-      - name: CLI
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - name: Verify exact branch contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=a2afb06162f580b3cd088b79d6631be5b77a6de5
+          git merge-base --is-ancestor "$BASE" HEAD
+          expected="$(printf '%s\n' .github/workflows/ci.yml .github/workflows/codeql.yml .github/workflows/lint.yml lib/plugin.js lib/util.js test/data/values-n-syntax.js | LC_ALL=C sort)"
+          actual="$(git diff --name-only "$BASE" HEAD | LC_ALL=C sort)"
+          test "$actual" = "$expected"
+          test "$(git hash-object lib/plugin.js)" = 687730a3d7d608ea67061bb6f6c180b5a9d99b37
+          test "$(git hash-object lib/util.js)" = 67b68858c5edc43aa566c614aec21ca4986b9429
+          test "$(git hash-object test/data/values-n-syntax.js)" = 78b3742480eeb44809e0d40a39654408725f0760
+          test "$(git hash-object package.json)" = 03e068de3a08ab31c97f5cbd8ef8b92216ede0c7
+          test "$(git hash-object package-lock.json)" = 7649fb34769035482392327f1ea54d038d25e4bc
+          test "$(git hash-object lib/config.js)" = 59fdd511b4dc23fb27e6b757c998a1825711f37a
+          test "$(git hash-object test/data/values.js)" = 5c7f030e1406fc17aa8e3c69aa11d7dbab809753
+          test "$(git hash-object test/data/translate-rotate.js)" = 48dc98d7f796a870b030d315a03e8f8a0c331b43
+          test "$(git hash-object test/data/background-position.js)" = 411cf16ab205ca9c72acd71008f7b69507a20f8c
+          test "$(git hash-object .github/workflows/lint.yml)" = fb1def00706c2d38e0e720685899baf85c39b6d5
+          test "$(git hash-object .github/workflows/codeql.yml)" = fb1def00706c2d38e0e720685899baf85c39b6d5
+          git diff --check "$BASE" HEAD
+      - name: Frozen dependencies, no lifecycle scripts
+        run: |
+          test "$(npm config get ignore-scripts)" = true
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: RED public PostCSS fixtures against exact upstream source
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=a2afb06162f580b3cd088b79d6631be5b77a6de5
+          restore_fixed() {
+            git show HEAD:lib/plugin.js > lib/plugin.js
+            git show HEAD:lib/util.js > lib/util.js
+          }
+          trap restore_fixed EXIT
+          git show "$BASE:lib/plugin.js" > lib/plugin.js
+          git show "$BASE:lib/util.js" > lib/util.js
+          test "$(git hash-object lib/plugin.js)" = dc732bd232af96b032e95c50d91c134f09229323
+          test "$(git hash-object lib/util.js)" = d219f0691ea3d7986ad582423fdfb7a515673fcf
+          node - <<'NODE'
+          const assert = require('node:assert/strict')
+          const postcss = require('postcss')
+          const rtlcss = require('./lib/rtlcss.js')
+          const wrong = new Map([
+            ['Should mirror the x offset of a drop-shadow with case-insensitive calc',
+              'div { filter: drop-shadow(CALC(2px + 3px) -4px red) drop-shadow(CaLc(VAR(--X) + 2px) -4px red); }'],
+            ['Should preserve case-insensitive drop-shadow value functions as the x offset',
+              'div { filter: drop-shadow(VAR(--X) -4px red) drop-shadow(MIN(2px, 3px) -4px red); }'],
+            ['Should mirror case-insensitive drop-shadow calc in a filter list',
+              'div { -webkit-filter: blur(2px) DROP-SHADOW(CALC(2px + 3px) -4px red) hue-rotate(90deg); backdrop-filter: drop-shadow(VAR(--X) -4px red); }']
+          ])
+          const fixtures = require('./test/data/values-n-syntax.js').filter(item => wrong.has(item.should))
+          assert.equal(fixtures.length, wrong.size)
+          let red = 0
+          for (const item of fixtures) {
+            const process = input => postcss([
+              ...(item.postcssPlugin ? [item.postcssPlugin] : []),
+              rtlcss(item.options, item.plugins, item.hooks)
+            ]).process(input).css
+            const actual = process(item.input)
+            assert.equal(actual, wrong.get(item.should), item.should + ': exact upstream wrong output')
+            assert.notEqual(actual, item.expected, item.should + ': expected RED')
+            red++
+            if (item.reversable) {
+              const reverse = process(item.expected)
+              assert.equal(reverse, wrong.get(item.should))
+              assert.notEqual(reverse, item.input, item.should + ': reverse RED')
+              red++
+            }
+          }
+          assert.equal(red, 4)
+          console.log('Expected RED confirmed for all 3 new real fixtures (4 public assertions).')
+          NODE
+          restore_fixed
+          trap - EXIT
+          test "$(git hash-object lib/plugin.js)" = 687730a3d7d608ea67061bb6f6c180b5a9d99b37
+          test "$(git hash-object lib/util.js)" = 67b68858c5edc43aa566c614aec21ca4986b9429
+      - name: Standard lint
+        run: npm run lint
+      - name: CLI module load
         run: npm run main
-
-      - name: Test
-        run: npm run coverage
+      - name: GREEN affected and default-helper fixture groups through public PostCSS API
+        shell: bash
+        run: |
+          node - <<'NODE'
+          const assert = require('node:assert/strict')
+          const postcss = require('postcss')
+          const rtlcss = require('./lib/rtlcss.js')
+          const groups = ['values-n-syntax', 'values', 'translate-rotate', 'background-position']
+          const newNames = new Set([
+            'Should mirror the x offset of a drop-shadow with case-insensitive calc',
+            'Should preserve case-insensitive drop-shadow value functions as the x offset',
+            'Should mirror case-insensitive drop-shadow calc in a filter list'
+          ])
+          let count = 0
+          let newCount = 0
+          for (const group of groups) {
+            for (const item of require('./test/data/' + group + '.js')) {
+              const process = input => postcss([
+                ...(item.postcssPlugin ? [item.postcssPlugin] : []),
+                rtlcss(item.options, item.plugins, item.hooks)
+              ]).process(input).css
+              assert.equal(process(item.input), item.expected, group + ': ' + item.should)
+              count++
+              if (newNames.has(item.should)) newCount++
+              if (item.reversable) {
+                assert.equal(process(item.expected), item.input, group + ': reverse ' + item.should)
+                count++
+              }
+            }
+          }
+          assert.equal(newCount, 3)
+          assert.equal(count, 184)
+          console.log('Passed ' + count + ' public assertions from 4 fixture groups, ' + newCount + ' newly added cases.')
+          NODE

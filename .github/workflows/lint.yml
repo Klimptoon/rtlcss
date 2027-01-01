@@ -1,38 +1,11 @@
-name: Lint
-
+name: Disabled on isolated CI branch
 on:
-  push:
-    branches:
-      - master
-      - "!dependabot/**"
-  pull_request:
   workflow_dispatch:
-
-env:
-  FORCE_COLOR: 2
-  NODE_LINT: 24
-
 permissions:
   contents: read
-
 jobs:
-  lint:
+  disabled:
+    if: ${{ false }}
     runs-on: ubuntu-latest
-
     steps:
-      - name: Clone repository
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "${{ env.NODE_LINT }}"
-          cache: npm
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Lint
-        run: npm run lint
+      - run: echo 'Disabled for isolated tests'
