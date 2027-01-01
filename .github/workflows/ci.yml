@@ -61,3 +61,4 @@ jobs:
           assert.equal(newCount, 7, 'All new fixture cases discovered')
           console.log('Passed ' + count + ' assertions, ' + newCount + ' newly added cases.')
           NODE
+# Trigger independently reviewed affected public API verification.
